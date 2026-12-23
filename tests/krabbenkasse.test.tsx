@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { boxWith, familyOf, isAskable, phaseOf, questionOf, questionText, remember, rewriteUsd, stateOf, tillOf, tillText } from '../hooks/till'
+import { madeWay } from '../hooks/order'
+import { boxWith, familyOf, isAskable, outdated, phaseOf, questionOf, questionText, rewriteUsd, stateOf, tillOf, tillText } from '../hooks/till'
 import type { Memo } from '../hooks/till'
 
 const NOW = 1_000_000_000
@@ -75,23 +76,30 @@ test('a text comes back without swallowing what was typed since', () => {
   expect(boxWith('alt', 'alt')).toBe(undefined)
 })
 
-test('thirty conversations are remembered, the oldest goes', () => {
-  let all: Record<string, Memo> = {}
-  for (let i = 0; i < 35; i += 1) all = remember(all, `s${i}`, memo({ at: i }))
-  expect(Object.keys(all).length).toBe(30)
-  expect('s0' in all).toBe(false)
-  expect('s34' in all).toBe(true)
-  expect(Object.keys(remember('kaputt', 'a', memo()))).toEqual(['a'])
+test('conversations go by age, and past five hundred the oldest go', () => {
+  const day = 24 * 60 * MIN
+  const many = Array.from({ length: 503 }, (_, i): [string, unknown] => [`memo:s${i}`, memo({ at: 40 * day - i })])
+  expect(outdated(many, 40 * day)).toEqual(['memo:s500', 'memo:s501', 'memo:s502'])
+  expect(outdated([['memo:alt', memo({ at: 9 * day })], ['memo:neu', memo({ at: 11 * day })], ['memo:kaputt', 'x'], ['memo:leer', null]], 40 * day).sort()).toEqual(['memo:alt', 'memo:kaputt', 'memo:leer'])
 })
 
 // Stands in for the engine: a chat gone cold, a desktop, and a sleep during which `person` acts.
-function host(on: any, opts: { isWarm?: boolean; surfaces?: string[]; onSleep?: (n: number) => Promise<void>; dialog?: string } = {}) {
-  const log = { sent: [] as string[], box: '', compacted: 0, asked: 0, skip: '' }
+function host(on: any, opts: { isWarm?: boolean; surfaces?: string[]; onSleep?: (n: number) => Promise<void>; dialog?: string; store?: Record<string, unknown>; hasNoCache?: boolean; now?: number } = {}) {
+  const log = { sent: [] as string[], box: '', compacted: 0, asked: 0, skip: '', store: new Map(Object.entries(opts.store ?? {})), rows: [] as { plugin: string; tree: unknown }[] }
   let sleeps = 0
-  const clock = mock.clock(on, { now: NOW })
-  mock.store(on)
+  const clock = mock.clock(on, { now: opts.now ?? NOW })
+  on('store.get', (_: unknown, e: { key: string }) => ({ value: log.store.get(e.key) }))
+  on('store.set', (_: unknown, e: { key: string; value: unknown }) => {
+    log.store.set(e.key, e.value)
+    return { value: undefined }
+  })
+  on('store.delete', (_: unknown, e: { key: string }) => {
+    log.store.delete(e.key)
+    return { value: undefined }
+  })
+  on('store.keys', () => ({ value: [...log.store.keys()] }))
   on('session.surfaces', () => ({ value: opts.surfaces ?? ['desktop'] }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1e6, tokens: 113_801 }, rateLimits: [], promptCache: cache(opts.isWarm ? { isWarm: true, expiresAt: NOW + 30 * MIN } : {}) } }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1e6, tokens: 113_801 }, rateLimits: [], promptCache: opts.hasNoCache ? undefined : cache(opts.isWarm ? { isWarm: true, expiresAt: NOW + 30 * MIN } : {}) } }))
   on('session.model', () => ({ value: 'claude-opus-5-6' }))
   on('session.id', () => ({ value: 's1' }))
   on('session.compact', () => {
@@ -99,6 +107,9 @@ function host(on: any, opts: { isWarm?: boolean; surfaces?: string[]; onSleep?: 
     return log.skip ? { skip: log.skip } : { messages: [{ role: 'user', text: 'Zusammenfassung', toolUses: [] }] }
   })
   on('ui.toast', () => ({ value: undefined }))
+  on('turn.complete', () => ({ text: '' }) as never)
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
   on('ui.log', () => ({ value: undefined }))
   on('prompt.read', () => ({ value: { text: log.box, cursor: 0 } }))
   on('prompt.fill', (_: unknown, e: { text: string }) => {
@@ -120,6 +131,10 @@ function host(on: any, opts: { isWarm?: boolean; surfaces?: string[]; onSleep?: 
     await clock.advance(1000)
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
+  on('ui.render', { component: 'AbovePromptList' }, (_: unknown, e: any, next: any) => {
+    log.rows = e.props.rows
+    return next(e)
+  })
   on('ui.render', ($: any, e: any) => {
     const { Text } = $.ui.resolve(e)
     return <Text>engine</Text>
@@ -133,6 +148,7 @@ const press = async ($: any, key: string, surface = 'desktop') => {
   await ui.unmount()
 }
 
+const answered = ($: any) => $.turn.complete({ turnId: 't', reason: 'answer', answer: 'ok', isAborted: false })
 const typed = (text: string, more = {}) => ({ text, wait: false, origin: { kind: 'composer' }, ...more }) as never
 const first = (act: () => Promise<void>) => ({ onSleep: async (n: number) => void (n === 1 && (await act())) })
 
@@ -233,4 +249,95 @@ test('/kasse tells how the cache stands', async ($, on) => {
   const said = String(((await $.command.run({ command: 'kasse', args: '' } as never)) as { text?: string }).text)
   expect(said).toContain('noch 30 Min. warm')
   expect(said).toContain('nur ein Vergleichswert')
+})
+
+const resumed = async ($: any, on: any, store: Record<string, unknown>) => {
+  const h = host(on, { store, hasNoCache: true })
+  await $.prompt.submit(typed('Weiter'))
+  return h.log
+}
+test('a resumed chat without cache data is asked about, by the note under its own key', async ($, on) => {
+  expect(await resumed($, on, { 'memo:s1': memo() })).toMatchObject({ asked: 1, sent: [] })
+})
+
+test('a note in the list of older versions still counts', async ($, on) => {
+  expect(await resumed($, on, { memos: { s1: memo() } })).toMatchObject({ asked: 1, sent: [] })
+})
+
+test('a broken note does not hide the one in the old list', async ($, on) => {
+  expect(await resumed($, on, { 'memo:s1': 'kaputt', memos: { s1: memo() } })).toMatchObject({ asked: 1, sent: [] })
+})
+
+test('the newer of the two notes counts', async ($, on) => {
+  const h = host(on, { store: { 'memo:s1': memo({ at: 5, tokens: 8000 }), memos: { s1: memo() } }, hasNoCache: true })
+  await $.prompt.submit(typed('Weiter'))
+  expect(h.log.sent).toEqual(['Weiter'])
+})
+
+test('an answer is noted under the key of its chat and touches no other', async ($, on) => {
+  const others = { 'memo:s2': memo({ at: 7 }), memos: { s3: memo() } }
+  const h = host(on, { isWarm: true, store: others })
+  await answered($)
+  await h.clock.settle()
+  expect([...h.log.store.keys()].sort()).toEqual(['memo:s1', 'memo:s2', 'memos'])
+  expect(h.log.store.get('memo:s1')).toMatchObject({ tokens: 113_801, at: NOW })
+  expect(h.log.store.get('memo:s2')).toEqual(others['memo:s2'])
+  expect(h.log.store.get('memos')).toEqual(others.memos)
+})
+
+test('a new session clears old notes, once a day, and keeps the old list while it is fresh', async ($, on) => {
+  const now = 100 * 24 * 60 * MIN
+  const h = host(on, { now, store: { 'memo:alt': memo(), 'memo:neu': memo({ at: now - MIN }), memos: { s7: memo({ at: now - MIN }) }, anderes: 1 }, hasNoCache: true })
+  const start = async () => { await $.session.start({ source: 'startup', cwd: '/projekt' } as never); await h.clock.settle() }
+  await start()
+  expect([...h.log.store.keys()].sort()).toEqual(['anderes', 'memo:neu', 'memos', 'pruned'])
+  h.log.store.set('memo:alt', memo())
+  await start()
+  expect([...h.log.store.keys()].sort()).toContain('memo:alt')
+  await h.clock.advance(31 * 24 * 60 * MIN)
+  await start()
+  expect([...h.log.store.keys()].sort()).toEqual(['anderes', 'pruned'])
+})
+
+test('a chat resumed after more than thirty days keeps its own note and is asked about', async ($, on) => {
+  const now = 100 * 24 * 60 * MIN
+  const h = host(on, { now, store: { 'memo:s1': memo(), 'memo:alt': memo() }, hasNoCache: true })
+  await $.session.start({ source: 'resume', cwd: '/projekt' } as never)
+  await h.clock.settle()
+  expect([...h.log.store.keys()].sort()).toEqual(['memo:s1', 'pruned'])
+  await $.prompt.submit(typed('Weiter'))
+  expect(h.log).toMatchObject({ asked: 1, sent: [] })
+})
+
+test('the question is told as loud by its real tree and stays; the quiet row makes way', async ($, on) => {
+  const world = host(on, { isWarm: true })
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const treeOf = async () => {
+      // The kit stacks the band as the app does, so this is the row as other mods are handed it.
+      world.log.rows = []
+      await (await $.ui.mount({ ...ROW, surface } as never)).unmount()
+      return world.log.rows.find(row => row.plugin === 'krabbenkasse')?.tree
+    }
+    const other = (plugin: string) => ({ plugin, tree: { type: 'Text', props: {}, children: [plugin] } })
+    const band = async (...plugins: string[]) => {
+      const rows = [{ plugin: 'krabbenkasse', tree: await treeOf() }, ...plugins.map(other)]
+      const ui = await $.ui.mount({ plugin: 'krabbenkasse', surface, component: 'AbovePromptList', props: { rows, hasSurvey: false, isWorking: false, bodyColumns: 90 } } as never)
+      await ui.unmount()
+      return { kept: world.log.rows.map(row => row.plugin), tree: rows[0]?.tree }
+    }
+    await answered($)
+    await world.clock.settle()
+    const quiet = await band('logbuch')
+    expect(JSON.stringify(quiet.tree)).toContain('noch 30 Min. warm')
+    expect(quiet.kept).toEqual(['logbuch'])
+    expect(madeWay([{ plugin: 'krabbenkasse', tree: quiet.tree }, other('eselsohr')] as never, 'eselsohr').length).toBe(2)
+    expect((await band('fremd')).kept).toEqual(['krabbenkasse', 'fremd'])
+    expect((await band()).kept).toEqual(['krabbenkasse'])
+    await $.command.run({ command: 'kasse', args: 'test' } as never)
+    const loud = await band('logbuch', 'rettungsring')
+    expect(loud.kept).toEqual(['krabbenkasse', 'logbuch', 'rettungsring'])
+    // The other mods see it as loud too and step back.
+    expect(madeWay([{ plugin: 'krabbenkasse', tree: loud.tree }, other('leuchtturm')] as never, 'leuchtturm').map(r => r.plugin)).toEqual(['krabbenkasse'])
+    await press($, 'schliessen', surface)
+  }
 })

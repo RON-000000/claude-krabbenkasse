@@ -102,11 +102,29 @@ export function tillText(t: Till): string {
   return `${t.phase === 'bald' ? 'Cache nur noch' : 'Cache noch'} ${t.left} Min. warm · ${size}`
 }
 
-/** The kept memos with one more, the latest thirty of them. */
-export function remember(all: unknown, id: string, memo: Memo): Record<string, Memo> {
-  const known = typeof all === 'object' && all !== null && !Array.isArray(all) ? (all as Record<string, Memo>) : {}
-  return Object.fromEntries(Object.entries({ ...known, [id]: memo }).filter(([, m]) => typeof m?.at === 'number').sort(([, a], [, b]) => b.at - a.at).slice(0, 30))
+const KEEP_MS = 30 * 24 * 60 * 60_000
+const KEEP_MOST = 500
+
+/** A stored value as a memo, or undefined for anything else. */
+export function memoOf(value: unknown): Memo | undefined {
+  const m = value as Memo | null | undefined
+  return typeof m === 'object' && typeof m?.at === 'number' && typeof m.expiresAt === 'number' && typeof m.tokens === 'number' ? m : undefined
 }
+
+/** The later of a chat's own memo and its entry in the one list that versions before 0.2 kept for all chats. */
+export function latestMemo(own: unknown, list: unknown, id: string): Memo | undefined {
+  const [mine, old] = [memoOf(own), memoOf((list as Record<string, unknown> | null | undefined)?.[id])]
+  return mine && old ? (old.at > mine.at ? old : mine) : mine ?? old
+}
+
+/** Which keys may go: memos older than thirty days or broken, and what exceeds five hundred, oldest first to go. */
+export function outdated(entries: readonly (readonly [string, unknown])[], now: number): string[] {
+  const at = (value: unknown) => memoOf(value)?.at ?? -Infinity
+  return [...entries].sort(([, a], [, b]) => at(b) - at(a)).filter(([, value], i) => i >= KEEP_MOST || now - at(value) > KEEP_MS).map(([key]) => key)
+}
+
+/** Whether nothing in the old list is recent enough to matter any more. */
+export const isListOutdated = (list: unknown, now: number) => Object.values((list as object | null) ?? {}).every(m => now - (memoOf(m)?.at ?? -Infinity) > KEEP_MS)
 
 /** What the box should hold so that a held text comes back and nothing typed since is lost; undefined when it is there already. */
 export function boxWith(box: string, text: string): string | undefined {

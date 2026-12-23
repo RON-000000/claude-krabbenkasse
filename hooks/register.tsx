@@ -4,8 +4,9 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Question } from '../types'
 import { figure, shellOf } from './figure'
 import { ASKING, CASHIER, POSE_OF } from './look'
+import { LOUD, madeWay } from './order'
 import { favoriteOf, readFavorite } from './shared'
-import { boxWith, isAskable, LABELS, questionOf, questionText, remember, rewriteUsd, stateOf, tillOf, tillText, tokensText, usdText } from './till'
+import { boxWith, isAskable, isListOutdated, LABELS, latestMemo, outdated, questionOf, questionText, rewriteUsd, stateOf, tillOf, tillText, tokensText, usdText } from './till'
 import type { Memo, State } from './till'
 
 const till = atom({ plugin: 'krabbenkasse', key: 'till' } as const, null, { shape: 'till-1' })
@@ -13,7 +14,12 @@ const question = atom({ plugin: 'krabbenkasse', key: 'question' } as const, null
 const shared = atom({ plugin: 'krabbenkasse', key: 'favorite' } as const, '')
 
 type Answer = 'send' | 'back' | 'compact'
-const MEMOS = 'memos'
+/** One key per chat, so that sessions side by side never write over each other's. */
+const MEMO = 'memo:'
+/** The one list of all chats that versions before 0.2 wrote; only read now. */
+const OLD_LIST = 'memos'
+const PRUNED = 'pruned'
+const DAY_MS = 24 * 60 * 60_000
 const WAIT_MS = 10 * 60_000
 /** How long the row has to show up before the app's own dialog asks instead. */
 const DRAW_MS = 3000
@@ -30,9 +36,9 @@ async function modelOf($: EngineInterface): Promise<string> {
 }
 
 async function look($: EngineInterface): Promise<{ state: State | undefined; model: string; now: number }> {
-  const [usage, model, id, memos, now] = await Promise.all([$.session.usage(), modelOf($), $.session.id(), $.store.get(MEMOS).catch(() => undefined), $.clock.now()])
-  const memo = (memos as Record<string, Memo> | undefined)?.[id]
-  return { state: stateOf({ cache: usage.promptCache, memo, model, now }), model, now }
+  const [usage, model, id, now] = await Promise.all([$.session.usage(), modelOf($), $.session.id(), $.clock.now()])
+  const [own, list] = await Promise.all([$.store.get(MEMO + id).catch(() => undefined), $.store.get(OLD_LIST).catch(() => undefined)])
+  return { state: stateOf({ cache: usage.promptCache, memo: latestMemo(own, list, id), model, now }), model, now }
 }
 
 /** Notes how the conversation stands after an answer, for the day it is resumed. */
@@ -41,7 +47,20 @@ async function note($: EngineInterface): Promise<void> {
   const cache = usage.promptCache
   if (!cache?.expiresAt || cache.recacheTokens === undefined) return
   const memo: Memo = { at: now, expiresAt: cache.expiresAt, tokens: cache.recacheTokens, ttl: cache.ttl, model }
-  await $.store.set(MEMOS, remember(await $.store.get(MEMOS).catch(() => undefined), id, memo))
+  await $.store.set(MEMO + id, memo)
+}
+
+/** Clears out old memos, once a day for all sessions together; never that of the chat just opened, which it is kept for. */
+async function prune($: EngineInterface): Promise<void> {
+  const now = await $.clock.now()
+  if (now - Number((await $.store.get(PRUNED)) ?? -Infinity) < DAY_MS) return
+  await $.store.set(PRUNED, now)
+  const own = MEMO + (await $.session.id())
+  const entries: [string, unknown][] = []
+  for (const key of await $.store.keys()) if (key.startsWith(MEMO) && key !== own) entries.push([key, await $.store.get(key)])
+  for (const key of outdated(entries, now)) await $.store.delete(key)
+  const list = await $.store.get(OLD_LIST)
+  if (list !== undefined && isListOutdated(list, now)) await $.store.delete(OLD_LIST)
 }
 
 async function refresh($: EngineInterface): Promise<void> {
@@ -139,7 +158,7 @@ export const register: Register = (on, options) => {
     await $.command.register({ name: 'kasse', description: 'Zeigt, wie warm der Cache ist. /kasse test zeigt die Nachfrage zur Probe' })
     await update($, question, () => null)
     void readFavorite($).then(code => update($, shared, () => code)).catch(() => undefined)
-    void refresh($).catch(() => undefined)
+    void refresh($).then(() => prune($)).catch(() => undefined)
     return next(e)
   })
   on('turn.start', async ($, e, next) => {
@@ -193,6 +212,8 @@ export const register: Register = (on, options) => {
     return { drop: `Krabbenkasse: Nicht gesendet. Dein Text steht wieder im Eingabefeld.${e.attachments?.length ? ' Bilder und Dateien bitte neu anhängen.' : ''}` }
   }).catch(($, e, next) => next(e))
 
+  // The quiet row makes way for more important ones of the family; the question never does.
+  on('ui.render', { component: 'AbovePromptList' }, ($, e, next) => next({ ...e, props: { ...e.props, rows: madeWay(e.props.rows, 'krabbenkasse') } }))
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const [q, t, code] = await Promise.all([read($, question), read($, till), read($, shared)])
@@ -203,7 +224,7 @@ export const register: Register = (on, options) => {
       drawn = q.id
       const { title, detail } = questionText(q)
       return (
-        <Box flexDirection="column">
+        <Box key={LOUD} flexDirection="column">
           <Box flexDirection="row" alignItems="center" gap={1}>
             {'Svg' in elements ? <elements.Svg source={figure(ASKING, outfit, moves)} alt="Eine Krabbe an der Kasse" width={90} height={72} isInteractive /> : <Text color={shellOf(outfit.tone).base}>▟█▙</Text>}
             <Box flexDirection="column" gap={1}>

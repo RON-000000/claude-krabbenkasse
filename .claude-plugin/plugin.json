@@ -1,6 +1,6 @@
 {
   "name": "krabbenkasse",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Eine Krabbe an der Kasse fragt nach, bevor eine Nachricht in einen grossen, abgekühlten Chat teuer wird, und zeigt, wie lange der Cache noch warm ist",
   "author": { "name": "RON-000000" },
   "license": "MIT",
