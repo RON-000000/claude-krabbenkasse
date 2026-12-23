@@ -1,17 +1,23 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Question } from '../types'
+import type { Question, Tally } from '../types'
+import { runCounter } from './counter'
 import { figure, shellOf } from './figure'
 import { ASKING, CASHIER, POSE_OF } from './look'
 import { LOUD, madeWay } from './order'
+import { drawPane } from './pane'
 import { favoriteOf, readFavorite } from './shared'
 import { boxWith, isAskable, isListOutdated, LABELS, latestMemo, outdated, questionOf, questionText, rewriteUsd, stateOf, tillOf, tillText, tokensText, usdText } from './till'
 import type { Memo, State } from './till'
+import { countText, plainText, tallyWith } from './tokens'
+import type { Details } from './tokens'
 
 const till = atom({ plugin: 'krabbenkasse', key: 'till' } as const, null, { shape: 'till-1' })
 const question = atom({ plugin: 'krabbenkasse', key: 'question' } as const, null, { shape: 'question-1' })
 const shared = atom({ plugin: 'krabbenkasse', key: 'favorite' } as const, '')
+const tally = atom({ plugin: 'krabbenkasse', key: 'tally' } as const, null, { shape: 'tally-1' })
+const view = atom({ plugin: 'krabbenkasse', key: 'view' } as const, { isWide: false, drawn: 0 }, { shape: 'view-1' })
 
 type Answer = 'send' | 'back' | 'compact'
 /** One key per chat, so that sessions side by side never write over each other's. */
@@ -23,12 +29,25 @@ const DAY_MS = 24 * 60 * 60_000
 const WAIT_MS = 10 * 60_000
 /** How long the row has to show up before the app's own dialog asks instead. */
 const DRAW_MS = 3000
+const PANE = 'kasse'
+/** Between two pieces of a long count, and before asking again while another session counts. */
+const PIECE_MS = 1000
+const BUSY_MS = 4000
+/** After an answer, until Claude Code has written it down. */
+const WRITTEN_MS = 1500
 
 let threshold = 50_000
 let ticker: { cancel: () => void } | undefined
 let count = 0
 /** The question a surface has drawn, so an unseen one is noticed. */
 let drawn = 0
+let counts = true
+/** The count under way, and what was asked for meanwhile. */
+let counting: Promise<void> | undefined
+let wanted: { isAll: boolean } | undefined
+let isPaneOpen = false
+/** Titles and folder names, in memory alone: neither the state nor the store ever holds them. */
+let details: Details | undefined
 let held: { id: number; answer: (a: Answer) => void } | undefined
 
 async function modelOf($: EngineInterface): Promise<string> {
@@ -72,6 +91,73 @@ async function refresh($: EngineInterface): Promise<void> {
     ticker?.cancel()
     ticker = undefined
   } else ticker ??= $.clock.every(15_000, () => void refresh($).catch(() => undefined))
+}
+
+async function show($: EngineInterface, next: Tally): Promise<void> {
+  if (JSON.stringify(next) !== JSON.stringify(await read($, tally))) await update($, tally, () => next)
+}
+
+/** Counts in the background, piece by piece, one count at a time; a wish that comes meanwhile is met afterwards. */
+function countTokens($: EngineInterface, isAll = false): Promise<void> {
+  if (!counts) return Promise.resolve()
+  wanted = { isAll: isAll || Boolean(wanted?.isAll) }
+  counting ??= (async () => {
+    try {
+      while (wanted) {
+        const wish = wanted
+        wanted = undefined
+        await countThrough($, wish.isAll)
+      }
+    } catch {
+      // The next answer brings the next try.
+    } finally {
+      counting = undefined
+    }
+  })()
+  return counting
+}
+
+async function countThrough($: EngineInterface, isAll: boolean): Promise<void> {
+  // Nobody sees the numbers of a run without a screen.
+  if ((await $.session.surfaces().catch(() => [])).length === 0) return
+  let waits = 0
+  while (true) {
+    const said = await runCounter($, { isAll, hasDetails: isPaneOpen })
+    if (said === undefined) return
+    if (typeof said === 'string') {
+      // Numbers that stood already are better than none.
+      if ((await read($, tally))?.phase !== 'bereit') await show($, tallyWith(said))
+      return
+    }
+    const before = await read($, tally)
+    // While another session counts for the first time, its progress is not known here.
+    if (!(said.isBusy && said.left > 0 && before)) await show($, said.tally)
+    if (said.details) {
+      details = said.details
+      await update($, view, v => ({ ...v, drawn: v.drawn + 1 }))
+    }
+    if (said.isBusy) {
+      if (said.left === 0 && (waits += 1) > 5) return
+      await $.clock.sleep(BUSY_MS)
+    } else if (said.left > 0) await $.clock.sleep(PIECE_MS)
+    else return
+  }
+}
+
+/** Opens the pane; false where no surface draws one. */
+async function openPane($: EngineInterface): Promise<boolean> {
+  const opened = await $.ui.open({ id: PANE, title: 'Krabbenkasse' }).catch(() => undefined)
+  isPaneOpen = opened?.isPlaced === true
+  if (isPaneOpen) void countTokens($, true)
+  return isPaneOpen
+}
+
+/** What the command and the pane say about the cache. */
+function cacheText(state: State | undefined, model: string, now: number, asks: boolean): string {
+  if (!state) return 'Noch keine Angaben zum Cache. Sie kommen mit der nächsten Antwort.'
+  const usd = rewriteUsd(model, state.tokens, state.ttl)
+  const cost = `Neu einlesen: ${tokensText(state.tokens)} Tokens${usd === null ? '' : `, ${usdText(usd)} zum Listenpreis`}.`
+  return `${state.isCold ? 'Der Cache ist kalt.' : `Der Cache ist noch ${Math.max(1, Math.ceil((state.expiresAt - now) / 60_000))} Min. warm.`} ${cost} Nachgefragt wird ${asks ? `ab ${tokensText(threshold)} Tokens` : 'nicht'}.${usd === null ? '' : ' Im Abo ist der Betrag nur ein Vergleichswert.'}`
 }
 
 /** Puts a held text back into the box, beside whatever was typed since; in the transcript where there is no box. */
@@ -153,20 +239,31 @@ export const register: Register = (on, options) => {
   const asks = options.nachfragen !== 'aus'
   const shows = options.anzeige !== 'aus'
   const moves = options.bewegung !== 'aus'
+  counts = options.tokenzaehler !== 'aus'
 
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'kasse', description: 'Zeigt, wie warm der Cache ist. /kasse test zeigt die Nachfrage zur Probe' })
+    await $.command.register({ name: 'kasse', description: 'Zeigt, wie viele Tokens Chat und Projekt gebraucht haben und wie warm der Cache ist. /kasse test zeigt die Nachfrage zur Probe' })
     await update($, question, () => null)
     void readFavorite($).then(code => update($, shared, () => code)).catch(() => undefined)
     void refresh($).then(() => prune($)).catch(() => undefined)
+    void countTokens($, true)
     return next(e)
+  })
+  // The app may attach its window only after the start, and nothing is counted without one.
+  on('session.attach', async ($, e, next) => {
+    const attached = await next(e)
+    if (!(await read($, tally))) void countTokens($, true)
+    return attached
   })
   on('turn.start', async ($, e, next) => {
     if (!e.agentId) void readFavorite($).then(code => update($, shared, () => code)).catch(() => undefined)
     return next(e)
   })
   on('turn.complete', async ($, e, next) => {
-    if (!e.agentId) void note($).then(() => refresh($)).catch(() => undefined)
+    if (!e.agentId) {
+      void note($).then(() => refresh($)).catch(() => undefined)
+      if (counts) $.clock.after(WRITTEN_MS, () => void countTokens($))
+    }
     return next(e)
   })
   on('session.measure', { changed: 'promptCache' }, async ($, e, next) => {
@@ -182,10 +279,42 @@ export const register: Register = (on, options) => {
       await update($, question, () => ({ id: count, tokens, usd: rewriteUsd(model, tokens, state?.ttl ?? '1h'), why: 'zeit' as const, hasFiles: false, canCompact: false, isTest: true }))
       return { text: 'Zur Probe: So fragt die Krabbe. Es wird nichts gesendet.' }
     }
-    if (!state) return { text: 'Noch keine Angaben zum Cache. Sie kommen mit der nächsten Antwort.' }
-    const usd = rewriteUsd(model, state.tokens, state.ttl)
-    const cost = `Neu einlesen: ${tokensText(state.tokens)} Tokens${usd === null ? '' : `, ${usdText(usd)} zum Listenpreis`}.`
-    return { text: `${state.isCold ? 'Der Cache ist kalt.' : `Der Cache ist noch ${Math.max(1, Math.ceil((state.expiresAt - now) / 60_000))} Min. warm.`} ${cost} Nachgefragt wird ${asks ? `ab ${tokensText(threshold)} Tokens` : 'nicht'}. Im Abo ist der Betrag nur ein Vergleichswert.` }
+    if (await openPane($)) return { text: 'Die Krabbenkasse ist offen.' }
+    // No pane here: the same in words. Without a screen nothing was counted yet, so one piece is counted now.
+    if (counts && !(await read($, tally))) {
+      const said = await runCounter($, { isAll: false, hasDetails: false })
+      if (said) await show($, typeof said === 'string' ? tallyWith(said) : said.tally)
+    }
+    const known = await read($, tally)
+    return { text: [cacheText(state, model, now, asks), counts && known ? plainText(known) : ''].filter(Boolean).join('\n\n') }
+  })
+
+  on('ui.close', { id: PANE }, async ($, e, next) => {
+    const closed = await next(e)
+    isPaneOpen = false
+    details = undefined
+    return closed
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const [t, v, code, now] = await Promise.all([read($, tally), read($, view), read($, shared), look($)])
+    // A pane that outlived a reload has lost its titles.
+    if (counts && !details && !isPaneOpen) {
+      isPaneOpen = true
+      void countTokens($, true)
+    }
+    return drawPane($.ui.resolve(e), {
+      isTerminal: e.surface === 'terminal',
+      outfit: favoriteOf(options.lieblingskrabbe, code)?.outfit ?? CASHIER,
+      moves,
+      cache: cacheText(now.state, now.model, now.now, asks),
+      counts,
+      tally: t,
+      details,
+      session: await $.session.id(),
+      isWide: v.isWide,
+      onWide: () => update($, view, w => ({ ...w, isWide: !w.isWide })),
+    })
   })
 
   // The question comes before the prompt goes down, so a yes sends the very prompt, pictures and all, and no other.
@@ -216,7 +345,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'AbovePromptList' }, ($, e, next) => next({ ...e, props: { ...e.props, rows: madeWay(e.props.rows, 'krabbenkasse') } }))
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
-    const [q, t, code] = await Promise.all([read($, question), read($, till), read($, shared)])
+    const [q, t, code, counted] = await Promise.all([read($, question), read($, till), read($, shared), read($, tally)])
     const outfit = favoriteOf(options.lieblingskrabbe, code)?.outfit ?? CASHIER
     const elements = $.ui.resolve(e)
     const { Box, Text, Button } = elements
@@ -249,12 +378,19 @@ export const register: Register = (on, options) => {
       )
     }
     // While Claude works the cache is in use and needs no word.
-    if (!shows || !t || e.props.isWorking) return next(e)
+    const tokens = counts ? countText(counted) : ''
+    if (!shows || (!t && !tokens) || e.props.isWorking) return next(e)
+    const phase = t?.phase
     return (
       <Box flexDirection="column">
-        <Box flexDirection="row" alignItems="center" gap={1}>
-          {'Svg' in elements ? <elements.Svg source={figure(POSE_OF[t.phase], outfit, moves)} alt={t.phase === 'kalt' ? 'Die Krabbe ist eingefroren' : t.phase === 'bald' ? 'Die Krabbe döst' : 'Die Krabbe trinkt Kaffee'} width={45} height={36} isInteractive /> : <Text color={shellOf(outfit.tone).base}>▟█▙</Text>}
-          <Text dimColor wrap="truncate">{tillText(t)}</Text>
+        <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={2}>
+          <Box flexDirection="row" alignItems="center" gap={1} flexShrink={1}>
+            {'Svg' in elements ? <elements.Svg source={figure(phase ? POSE_OF[phase] : ASKING, outfit, moves)} alt={phase === 'kalt' ? 'Die Krabbe ist eingefroren' : phase === 'bald' ? 'Die Krabbe döst' : phase === 'warm' ? 'Die Krabbe trinkt Kaffee' : 'Eine Krabbe an der Kasse'} width={45} height={36} isInteractive /> : <Text color={shellOf(outfit.tone).base}>▟█▙</Text>}
+            {t && <Text dimColor wrap="truncate">{tillText(t)}</Text>}
+            {!t && <Text dimColor wrap="truncate">{tokens}</Text>}
+          </Box>
+          {t && tokens !== '' && <Text dimColor wrap="truncate">{tokens}</Text>}
+          <Button key="kasse" onPress={async () => { if (!(await openPane($))) $.ui.toast('Hier lässt sich kein Fenster öffnen. Tippe /kasse.') }}>Kasse</Button>
         </Box>
         {await next(e)}
       </Box>

@@ -17,14 +17,18 @@ export function familyOf(model: string): string {
   return m ? [m[1], m[2], m[3]].filter(Boolean).join('-') : ''
 }
 
+/** The input price per million tokens and the model it belongs to; Haiku 5.5 is the one model that costs more for a long prompt. */
+export function inputPriceOf(model: string, isLong: boolean): { family: string; usd: number } | undefined {
+  const family = familyOf(model)
+  const usd = Object.hasOwn(INPUT, family) ? INPUT[family] : undefined
+  if (usd === undefined) return undefined
+  return { family, usd: family === 'haiku-5-5' && isLong ? 0.5 : usd }
+}
+
 /** About what it costs to write that many tokens into the cache anew; null for a model without a known price. */
 export function rewriteUsd(model: string, tokens: number, ttl: '5m' | '1h'): number | null {
-  const family = familyOf(model)
-  const input = Object.hasOwn(INPUT, family) ? INPUT[family] : undefined
-  if (input === undefined) return null
-  // Haiku 5.5 is the one model that costs more for a long prompt.
-  const price = family === 'haiku-5-5' && tokens > 100_000 ? 0.5 : input
-  return (price * WRITE[ttl] * tokens) / 1_000_000
+  const price = inputPriceOf(model, tokens > 100_000)
+  return price ? (price.usd * WRITE[ttl] * tokens) / 1_000_000 : null
 }
 
 /** What was known of a conversation when its last answer came, kept so that a resumed one can be judged. */
@@ -82,7 +86,13 @@ export function questionOf(p: Prompt, s: State, model: string, id: number): Ques
   }
 }
 
-export const tokensText = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)} Mio.` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+/** `850k`, `1.2 Mio.`, `48 Mio.`, `12.3 Mrd.`; rounded first, so that 999 999 reads as a million. */
+export function tokensText(n: number): string {
+  if (n < 1000) return String(n)
+  if (n < 999_500) return `${Math.round(n / 1000)}k`
+  const [size, unit] = n < 999_950_000 ? [1_000_000, 'Mio.'] : [1_000_000_000, 'Mrd.']
+  return `${Number((n / size).toFixed(1))} ${unit}`
+}
 export const usdText = (usd: number) => (usd < 0.01 ? 'unter 0.01 $' : `rund ${usd.toFixed(2)} $`)
 
 export const LABELS = { send: 'Trotzdem senden', back: 'Zurück ins Eingabefeld', drop: 'Nicht senden', compact: 'Erst verkleinern, dann senden', close: 'Schliessen' } as const

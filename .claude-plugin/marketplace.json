@@ -3,6 +3,6 @@
   "description": "Krabbenkasse: fragt nach, bevor ein abgekühlter Chat teuer wird",
   "owner": { "name": "RON-000000" },
   "plugins": [
-    { "name": "krabbenkasse", "source": "./", "description": "Eine Krabbe fragt nach, bevor ein abgekühlter Chat teuer wird" }
+    { "name": "krabbenkasse", "source": "./", "description": "Eine Krabbe fragt nach, bevor ein abgekühlter Chat teuer wird, und zählt die Tokens von Chat und Projekt" }
   ]
 }

@@ -1,14 +1,15 @@
 {
   "name": "krabbenkasse",
-  "version": "0.2.0",
-  "description": "Eine Krabbe an der Kasse fragt nach, bevor eine Nachricht in einen grossen, abgekühlten Chat teuer wird, und zeigt, wie lange der Cache noch warm ist",
+  "version": "0.3.0",
+  "description": "Eine Krabbe an der Kasse fragt nach, bevor eine Nachricht in einen grossen, abgekühlten Chat teuer wird, zeigt, wie lange der Cache noch warm ist, und zählt die Tokens von Chat und Projekt",
   "author": { "name": "RON-000000" },
   "license": "MIT",
   "types": "./types/index.d.ts",
   "userConfig": {
-    "schwelle": { "type": "number", "title": "Ab wie vielen Tokens", "description": "Kleinere Chats lässt die Kasse in Ruhe: keine Frage, keine Anzeige", "default": 50000 },
+    "schwelle": { "type": "number", "title": "Ab wie vielen Tokens", "description": "In kleineren Chats fragt die Kasse nicht nach und zeigt den Cache nicht an", "default": 50000 },
     "nachfragen": { "type": "string", "title": "Nachfragen", "description": "an: vor dem Senden in einen kalten Chat fragt die Krabbe nach. aus: alles geht ohne Frage raus", "default": "an", "options": ["an", "aus"] },
-    "anzeige": { "type": "string", "title": "Anzeige", "description": "an: eine Zeile über dem Eingabefeld zeigt, wie lange der Cache noch warm ist", "default": "an", "options": ["an", "aus"] },
+    "anzeige": { "type": "string", "title": "Anzeige", "description": "an: eine Zeile über dem Eingabefeld zeigt, wie lange der Cache noch warm ist und wie viele Tokens Chat und Projekt gebraucht haben", "default": "an", "options": ["an", "aus"] },
+    "tokenzaehler": { "type": "string", "title": "Token-Zähler", "description": "an: die Krabbe zählt im Hintergrund die Tokens aus den Chat-Protokollen auf deinem Gerät. aus: sie liest und speichert nichts davon", "default": "an", "options": ["an", "aus"] },
     "bewegung": { "type": "string", "title": "Bewegung", "description": "aus: die Krabbe steht still", "default": "an", "options": ["an", "aus"] },
     "lieblingskrabbe": { "type": "string", "title": "Lieblingskrabbe", "description": "Nur für diese Mod: Code aus dem Krabben-Studio. Leer: die Lieblingskrabbe aller Mods, sonst eine mit Zylinder und Schnauz.", "default": "" }
   }
