@@ -1,0 +1,15 @@
+{
+  "name": "krabbenkasse",
+  "version": "0.1.0",
+  "description": "Eine Krabbe an der Kasse fragt nach, bevor eine Nachricht in einen grossen, abgekühlten Chat teuer wird, und zeigt, wie lange der Cache noch warm ist",
+  "author": { "name": "RON-000000" },
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "schwelle": { "type": "number", "title": "Ab wie vielen Tokens", "description": "Kleinere Chats lässt die Kasse in Ruhe: keine Frage, keine Anzeige", "default": 50000 },
+    "nachfragen": { "type": "string", "title": "Nachfragen", "description": "an: vor dem Senden in einen kalten Chat fragt die Krabbe nach. aus: alles geht ohne Frage raus", "default": "an", "options": ["an", "aus"] },
+    "anzeige": { "type": "string", "title": "Anzeige", "description": "an: eine Zeile über dem Eingabefeld zeigt, wie lange der Cache noch warm ist", "default": "an", "options": ["an", "aus"] },
+    "bewegung": { "type": "string", "title": "Bewegung", "description": "aus: die Krabbe steht still", "default": "an", "options": ["an", "aus"] },
+    "lieblingskrabbe": { "type": "string", "title": "Lieblingskrabbe", "description": "Nur für diese Mod: Code aus dem Krabben-Studio. Leer: die Lieblingskrabbe aller Mods, sonst eine mit Zylinder und Schnauz.", "default": "" }
+  }
+}

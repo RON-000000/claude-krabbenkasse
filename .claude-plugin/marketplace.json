@@ -1,0 +1,8 @@
+{
+  "name": "claude-krabbenkasse",
+  "description": "Krabbenkasse: fragt nach, bevor ein abgekühlter Chat teuer wird",
+  "owner": { "name": "RON-000000" },
+  "plugins": [
+    { "name": "krabbenkasse", "source": "./", "description": "Eine Krabbe fragt nach, bevor ein abgekühlter Chat teuer wird" }
+  ]
+}
